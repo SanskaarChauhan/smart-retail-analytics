@@ -157,6 +157,14 @@ def show_login():
                     st.error(" Invalid credentials. Contact your administrator.")
 
         st.markdown("---")
+        st.markdown("**Just looking around?**")
+        if st.button("View demo (read-only)", use_container_width=True):
+            st.session_state.user = "demo"
+            st.session_state.role = "employee"
+            st.rerun()
+        st.caption("Explore every dashboard without an account. Uploads and admin tools stay locked.")
+
+        st.markdown("---")
         st.caption("Don't have an account? Contact your company admin.")
 
         with st.expander("Request Access"):
@@ -230,6 +238,8 @@ st.sidebar.markdown(f"Hello {st.session_state.user.title()}")
 
 if st.session_state.role == "admin":
     st.sidebar.markdown('<span class="admin-badge">ADMIN</span>', unsafe_allow_html=True)
+elif st.session_state.user == "demo":
+    st.sidebar.markdown('<span class="employee-badge">DEMO · READ-ONLY</span>', unsafe_allow_html=True)
 else:
     st.sidebar.markdown('<span class="employee-badge">EMPLOYEE</span>', unsafe_allow_html=True)
 
