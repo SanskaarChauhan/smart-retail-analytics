@@ -3,15 +3,11 @@
 import sqlite3
 import os
 import time
-import hashlib
 from datetime import datetime, timedelta
 
-# ── Try bcrypt, fall back to SHA-256 if not installed ────────────
-try:
-    import bcrypt
-    BCRYPT_AVAILABLE = True
-except ImportError:
-    BCRYPT_AVAILABLE = False
+import secrets
+
+import bcrypt
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "auth.db")
 
@@ -66,12 +62,16 @@ def init_files():
         )
     """)
 
-    # Create default admin if none exists
+    # Create default admin if none exists.
+    # The password comes from the ADMIN_PASSWORD environment variable
+    # (or Streamlit secrets). If it is not set, a random one is generated
+    # and printed once to the server log.
     c.execute("SELECT COUNT(*) FROM users WHERE role='admin'")
     if c.fetchone()[0] == 0:
+        admin_password = _get_admin_password()
         c.execute(
             "INSERT OR IGNORE INTO users (username, password, role) VALUES (?, ?, ?)",
-            ("admin", hash_password("admin123"), "admin")
+            ("admin", hash_password(admin_password), "admin")
         )
 
     conn.commit()
@@ -81,19 +81,28 @@ def init_files():
 # PASSWORD HASHING
 # ============================================================
 
+def _get_admin_password() -> str:
+    """Read the initial admin password from env / Streamlit secrets."""
+    password = os.environ.get("ADMIN_PASSWORD")
+    if not password:
+        try:
+            import streamlit as st
+            password = st.secrets.get("ADMIN_PASSWORD")
+        except Exception:
+            password = None
+    if not password:
+        password = secrets.token_urlsafe(12)
+        print(f"[auth] ADMIN_PASSWORD not set. Generated admin password: {password}")
+    return password
+
 def hash_password(password: str) -> str:
-    if BCRYPT_AVAILABLE:
-        return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
-    # fallback
-    return hashlib.sha256(password.encode()).hexdigest()
+    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
 
 def verify_password(password: str, hashed: str) -> bool:
-    if BCRYPT_AVAILABLE:
-        try:
-            return bcrypt.checkpw(password.encode(), hashed.encode())
-        except Exception:
-            pass
-    return hashlib.sha256(password.encode()).hexdigest() == hashed
+    try:
+        return bcrypt.checkpw(password.encode(), hashed.encode())
+    except ValueError:
+        return False
 
 # ============================================================
 # RATE LIMITING

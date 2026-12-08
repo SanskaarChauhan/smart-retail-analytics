@@ -1,55 +1,83 @@
-# Smart Retail Analytics System
+# Smart Retail Analytics
 
-An AI-powered retail analytics dashboard built using Python and Streamlit.
+A retail analytics dashboard built with Python and Streamlit. It cleans transactional sales data, segments customers with RFM + K-Means, and forecasts monthly revenue with several models, all behind a role-based login.
 
-## 🚀 Features
+**Live demo:** https://smart-retail-analytics-qocztyepypvuaxxkmhesal.streamlit.app/
 
-- Demand Forecasting (Linear Regression, Random Forest, ARIMA)
-- Customer Segmentation (K-Means Clustering)
-- Role-Based Access Control (Admin & Employee)
-- Admin Approval System for User Access
-- Data Upload with Validation Pipeline
-- Interactive Dashboard Visualizations
+![Monthly sales trend](reports/figures/monthly_sales_trend.png)
 
-## 🧠 Technologies Used
+## Features
 
-- Python
-- Pandas, NumPy
-- Scikit-learn
-- Statsmodels
-- Streamlit
-- Matplotlib
+- **Revenue forecasting**: Linear / Ridge / Lasso, Random Forest, Gradient Boosting, XGBoost, Prophet and ARIMA, compared on R², RMSE and MAE
+- **Customer segmentation**: RFM (Recency, Frequency, Monetary) scoring clustered with K-Means
+- **Sales analysis**: monthly trend, top products, revenue by country, order patterns by weekday, month-over-month growth
+- **Role-based access**: admin and employee roles, admin approval for new accounts, bcrypt password hashing, login rate limiting
+- **Data upload**: upload a new dataset from the dashboard; it is validated, then the models are retrained
 
-## 🔐 System Design
+## Results
 
-- Authentication system with hashed passwords
-- Admin-controlled user onboarding
-- Role-based dashboard access
-- Data validation before processing
+Model comparison on monthly revenue (hold-out set):
 
-## 📊 AI Components
+| Model | R² |
+|---|---|
+| Prophet | 0.79 |
+| Random Forest | 0.72 |
+| Gradient Boosting | 0.60 |
 
-- Time series forecasting for revenue prediction
-- Customer segmentation using clustering
-- Business insights generation
+Prophet and Random Forest handled the seasonality best. Linear models and ARIMA underfit on the short monthly series.
 
-## 🌐 Deployment
+<p>
+  <img src="reports/figures/rf_forecast.png" width="49%" />
+  <img src="reports/figures/cluster_scatter.png" width="49%" />
+</p>
 
-Deployed using Streamlit Cloud
+## Tech stack
 
-## 📁 Project Structure
-smart_retail_analytics/
-│── dashboard/
-│── src/
-│── data/
-│── models/
+Python · Pandas · NumPy · scikit-learn · XGBoost · Prophet · statsmodels · Streamlit · Plotly · Matplotlib · SQLite
 
+## Project structure
 
-## 🎯 Future Improvements
+```
+smart-retail-analytics/
+├── dashboard/
+│   └── app.py                  # Streamlit dashboard
+├── src/
+│   ├── data_preprocessing.py   # cleaning + feature engineering
+│   ├── analysis.py             # EDA and charts
+│   ├── clustering.py           # RFM + K-Means
+│   ├── forecasting.py          # model training and comparison
+│   ├── train_models.py         # retraining after a new upload
+│   ├── auth.py                 # login, roles, approvals (SQLite + bcrypt)
+│   └── utils.py
+├── data/
+│   ├── raw/                    # source Excel file
+│   ├── processed/              # cleaned data + RFM segments
+│   └── sample/                 # small sample file for testing uploads
+├── models/                     # trained models (.pkl)
+├── reports/figures/            # generated charts
+├── main.py                     # runs the full pipeline
+└── requirements.txt
+```
 
-- Database integration (MongoDB/Firebase)
-- Real-time data pipeline
-- Advanced recommendation system
-  
-## 🌐 Live Demo
-https://smart-retail-analytics-qocztyepypvuaxxkmhesal.streamlit.app/
+## Run locally
+
+```bash
+git clone https://github.com/SanskaarChauhan/smart-retail-analytics.git
+cd smart-retail-analytics
+pip install -r requirements.txt
+
+# optional: rebuild processed data, charts and models
+python main.py
+
+# set the initial admin password, then start the app
+export ADMIN_PASSWORD="choose-a-password"     # Windows: set ADMIN_PASSWORD=...
+streamlit run dashboard/app.py
+```
+
+Log in as `admin` with the password you set. If `ADMIN_PASSWORD` is not set, a random password is generated and printed in the terminal on first run. On Streamlit Cloud, set `ADMIN_PASSWORD` under **App settings → Secrets**.
+
+## Future work
+
+- Move auth and data storage to a hosted database
+- Scheduled data ingestion instead of manual upload
+- Product recommendations from purchase history

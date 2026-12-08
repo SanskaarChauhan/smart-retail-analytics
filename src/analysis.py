@@ -134,7 +134,7 @@ def run_analysis():
     dow = daily_orders(df)
     growth = revenue_growth(df)
 
-    print("\n✅ Analysis complete. Charts saved in reports/figures/")
+    print("\nAnalysis complete. Charts saved in reports/figures/")
     return df, monthly, top, country, dow, growth
 
 if __name__ == "__main__":

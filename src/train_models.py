@@ -1,5 +1,8 @@
-#train_models.py
-import pandas as pd
+# src/train_models.py
+# Lightweight retraining used by the dashboard after a new dataset is uploaded.
+
+import os
+
 import joblib
 import xgboost as xgb
 from sklearn.linear_model import LinearRegression
@@ -39,5 +42,5 @@ def train_forecasting_models():
     joblib.dump(xgb_model, "models/xgboost.pkl")
     joblib.dump(features, "models/rf_features.pkl")
     
-    print("✅ All models trained and saved")
+    print("All models trained and saved")
     return True

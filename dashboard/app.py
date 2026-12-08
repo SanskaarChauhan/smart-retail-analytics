@@ -178,19 +178,13 @@ if st.session_state.user is None:
 # DATA LOADING
 # ============================================================
 
-@st.cache_resource
-def load_models():
-    # ... existing code ...
-    st.cache_resource.clear()  # Force reload after retraining
-    return models
-    
 @st.cache_data
 def load_all_data():
     try:
         df  = load_clean_data()
         rfm = load_rfm()
         return df, rfm, True
-    except Exception as e:
+    except Exception:
         return None, None, False
 
 @st.cache_resource
