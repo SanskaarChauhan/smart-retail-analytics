@@ -3,6 +3,7 @@
 # ============================================================
 
 import sys
+import html
 import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -817,7 +818,7 @@ elif page == "Admin Panel":
         for req in pending_requests:
             st.markdown(f"""
             <div class="pending-card">
-                <strong>{req['username']}</strong> — wants to join as <em>{req.get('role','employee')}</em>
+                <strong>{html.escape(req['username'])}</strong> — wants to join as <em>{html.escape(req.get('role','employee'))}</em>
             </div>
             """, unsafe_allow_html=True)
             col1, col2, col3 = st.columns([2, 1, 1])
@@ -855,7 +856,7 @@ elif page == "Admin Panel":
             with col1:
                 st.markdown(f"""
                 <div class="user-card">
-                    <strong>{username}</strong><br>
+                    <strong>{html.escape(username)}</strong><br>
                     <small>{role_badge}</small>
                 </div>
                 """, unsafe_allow_html=True)
