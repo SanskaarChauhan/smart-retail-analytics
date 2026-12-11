@@ -29,12 +29,9 @@ from src.auth import (
 )
 from src.data_preprocessing import preprocess, COLUMN_ALIASES
 from src.clustering import run_clustering
-from src.forecasting import run_forecasting, MIN_MONTHS_FOR_BACKTEST
+from src.forecasting import (run_forecasting, forecast_next_months,
+                             BACKTEST_METHODS, MIN_MONTHS_FOR_BACKTEST)
 
-from sklearn.linear_model import LinearRegression
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from statsmodels.tsa.arima.model import ARIMA
 
 
 REQUIRED_COLUMNS = [
@@ -101,19 +98,6 @@ def validate_data(df):
                          f"{MIN_MONTHS_FOR_FORECAST}, so only preprocessing and clustering will work.")
 
     return True, errors, warnings_
-
-# ── Try importing optional advanced models ────────────────────────
-try:
-    import xgboost as xgb
-    XGB_AVAILABLE = True
-except ImportError:
-    XGB_AVAILABLE = False
-
-try:
-    from prophet import Prophet
-    PROPHET_AVAILABLE = True
-except ImportError:
-    PROPHET_AVAILABLE = False
 
 
 # ============================================================
@@ -243,6 +227,11 @@ def load_all_data():
         return df, rfm, True
     except Exception:
         return None, None, False
+
+@st.cache_data(show_spinner="Building forecast...")
+def cached_forecast(method, months_ahead):
+    """Forecast with the same method the backtest evaluated."""
+    return forecast_next_months(get_monthly_revenue(load_clean_data()), method, months_ahead)
 
 @st.cache_resource
 def load_models():
@@ -603,199 +592,53 @@ elif page == "Demand Forecast":
             st.markdown("---")
             st.subheader("Explore individual models")
 
-        available_models = ["Linear Regression", "Random Forest", "ARIMA"]
-
-        if XGB_AVAILABLE:
-            available_models.append("XGBoost")
-
-        if PROPHET_AVAILABLE:
-            available_models.append("Prophet")
+        methods = list(bt["Method"]) if os.path.exists(bt_file) else BACKTEST_METHODS
 
         col1, col2 = st.columns([2, 1])
         with col1:
-            model_choice = st.selectbox("Select Forecast Model", available_models)
+            method = st.selectbox("Select forecasting method", methods,
+                                  help="Sorted from most to least accurate in the backtest.")
         with col2:
-            months_ahead = st.slider("Months to Forecast", 3, 12, 6)
+            months_ahead = st.slider("Months to forecast", 1, 12, 3)
 
-        st.markdown("---")
+        try:
+            future = cached_forecast(method, months_ahead)
+        except Exception as e:
+            st.error(f"{method} could not produce a forecast: {e}")
+            future = None
 
-        if model_choice == "Linear Regression":
-            st.subheader("Linear Regression Forecast")
-
-            model = models.get("lr") or LinearRegression().fit(
-                monthly[["MonthIndex"]], monthly["Revenue"]
-            )
-
-            last_idx = monthly["MonthIndex"].max()
-
-            future_idx = pd.DataFrame({
-                "MonthIndex": list(range(last_idx + 1, last_idx + months_ahead + 1))
-            })
-
-            future_pred = model.predict(future_idx)
-
-            last_date = monthly["MonthYear"].max()
-            future_dates = [last_date + pd.DateOffset(months=i) for i in range(1, months_ahead + 1)]
+        if future is not None:
+            if os.path.exists(bt_file):
+                err = bt.set_index("Method")["MAPE"].get(method)
+                rank = methods.index(method) + 1
+                c1, c2 = st.columns(2)
+                c1.metric("Average error in backtest", f"{err:.1%}" if pd.notna(err) else "n/a")
+                c2.metric("Rank", f"{rank} of {len(methods)}")
 
             fig = go.Figure()
-            fig.add_trace(go.Scatter(
-                x=monthly["MonthYear"], y=monthly["Revenue"],
-                mode="lines+markers", name="Actual",
-                line=dict(color="royalblue", width=2)
-            ))
-            fig.add_trace(go.Scatter(
-                x=future_dates, y=future_pred,
-                mode="lines+markers", name="Forecast",
-                line=dict(color="orange", dash="dash")
-            ))
-
+            fig.add_trace(go.Scatter(x=monthly["MonthYear"], y=monthly["Revenue"], mode="lines+markers",
+                                     name="Actual", line=dict(color="royalblue", width=3)))
+            if os.path.exists(bt_file) and method in preds:
+                fig.add_trace(go.Scatter(x=preds.index, y=preds[method], mode="markers",
+                                         name="Tested forecasts (one month ahead)",
+                                         marker=dict(color="orange", size=10, symbol="diamond")))
+            joined_x = [monthly["MonthYear"].iloc[-1]] + list(future["Month"])
+            joined_y = [monthly["Revenue"].iloc[-1]] + list(future["Forecast"])
+            fig.add_trace(go.Scatter(x=joined_x, y=joined_y, mode="lines+markers",
+                                     name="Forecast", line=dict(color="green", dash="dash")))
+            fig.update_traces(hovertemplate="%{x|%b %Y}: £%{y:,.0f}")
+            fig.update_layout(height=450, template="plotly_white", yaxis_title="Revenue (£)")
             st.plotly_chart(fig, use_container_width=True)
 
-        elif model_choice == "Random Forest":
-            st.subheader("Random Forest — Actual vs Predicted")
+            st.dataframe(pd.DataFrame({
+                "Month": future["Month"].dt.strftime("%b %Y"),
+                "Forecast revenue (£)": future["Forecast"].map("{:,.0f}".format),
+            }), hide_index=True, use_container_width=True)
+            if months_ahead > 1:
+                st.caption("Forecasts beyond the first month build on earlier forecasts, "
+                           "so they get less reliable the further ahead they go.")
 
-            monthly_rf = monthly.copy()
 
-            monthly_rf["Month"] = monthly_rf["MonthYear"].dt.month
-            monthly_rf["Quarter"] = monthly_rf["MonthYear"].dt.quarter
-            monthly_rf["RevLag1"] = monthly_rf["Revenue"].shift(1)
-            monthly_rf["RevLag2"] = monthly_rf["Revenue"].shift(2)
-            monthly_rf["RollingMean"] = monthly_rf["Revenue"].rolling(3).mean()
-
-            monthly_rf = monthly_rf.dropna().reset_index(drop=True)
-
-            features = ["MonthIndex", "Month", "Quarter", "RevLag1", "RevLag2", "RollingMean"]
-
-            # Fit on the features built here (the saved pipeline model uses a different feature set)
-            rf_model = RandomForestRegressor(n_estimators=300, min_samples_leaf=2, random_state=42)
-            rf_model.fit(monthly_rf[features], monthly_rf["Revenue"])
-            y_pred = rf_model.predict(monthly_rf[features])
-            st.caption("In-sample fit: shows how closely the model can trace past revenue, not forecast accuracy. "
-                       "See the comparison table above for honest one-month-ahead errors.")
-
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(
-                x=monthly_rf["MonthYear"], y=monthly_rf["Revenue"], name="Actual"
-            ))
-            fig.add_trace(go.Scatter(
-                x=monthly_rf["MonthYear"], y=y_pred, name="Predicted"
-            ))
-
-            st.plotly_chart(fig, use_container_width=True)
-
-        elif model_choice == "ARIMA":
-            st.subheader("ARIMA Forecast")
-
-            revenue_series = monthly.set_index("MonthYear")["Revenue"]
-
-            fitted = ARIMA(revenue_series, order=(1, 1, 1)).fit()
-
-            forecast = fitted.forecast(steps=months_ahead)
-
-            forecast_index = pd.date_range(
-                start=revenue_series.index[-1] + pd.DateOffset(months=1),
-                periods=months_ahead, freq="MS"
-            )
-
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(
-                x=revenue_series.index, y=revenue_series.values, name="Actual"
-            ))
-            fig.add_trace(go.Scatter(
-                x=forecast_index, y=forecast.values, name="Forecast"
-            ))
-
-            st.plotly_chart(fig, use_container_width=True)
-
-        elif model_choice == "XGBoost":
-            st.subheader("XGBoost Forecast")
-
-            if not XGB_AVAILABLE:
-                st.error("XGBoost not installed.")
-            else:
-                monthly_xgb = monthly.copy()
-
-                monthly_xgb["Month"] = monthly_xgb["MonthYear"].dt.month
-                monthly_xgb["Quarter"] = monthly_xgb["MonthYear"].dt.quarter
-                monthly_xgb["RevLag1"] = monthly_xgb["Revenue"].shift(1)
-                monthly_xgb["RevLag2"] = monthly_xgb["Revenue"].shift(2)
-                monthly_xgb["RollingMean"] = monthly_xgb["Revenue"].rolling(3).mean()
-
-                monthly_xgb = monthly_xgb.dropna()
-
-                features = ["MonthIndex", "Month", "Quarter", "RevLag1", "RevLag2", "RollingMean"]
-
-                model = xgb.XGBRegressor(n_estimators=100, max_depth=5)
-                model.fit(monthly_xgb[features], monthly_xgb["Revenue"])
-
-                y_pred = model.predict(monthly_xgb[features])
-
-                last_idx = monthly_xgb["MonthIndex"].max()
-
-                future = pd.DataFrame({
-                    "MonthIndex": range(last_idx + 1, last_idx + months_ahead + 1),
-                    "Month": [(monthly_xgb["Month"].iloc[-1] + i) % 12 + 1 for i in range(months_ahead)],
-                    "Quarter": [(monthly_xgb["Quarter"].iloc[-1] + i) % 4 + 1 for i in range(months_ahead)],
-                    "RevLag1": [monthly_xgb["Revenue"].iloc[-1]] * months_ahead,
-                    "RevLag2": [monthly_xgb["Revenue"].iloc[-2]] * months_ahead,
-                    "RollingMean": [monthly_xgb["Revenue"].tail(3).mean()] * months_ahead
-                })
-
-                future_pred = model.predict(future)
-
-                last_date = monthly_xgb["MonthYear"].iloc[-1]
-                future_dates = [last_date + pd.DateOffset(months=i) for i in range(1, months_ahead + 1)]
-
-                fig = go.Figure()
-
-                fig.add_trace(go.Scatter(
-                    x=monthly_xgb["MonthYear"],
-                    y=monthly_xgb["Revenue"],
-                    name="Actual",
-                    line=dict(color="blue")
-                ))
-
-                fig.add_trace(go.Scatter(
-                    x=monthly_xgb["MonthYear"],
-                    y=y_pred,
-                    name="XGB Fit",
-                    line=dict(color="orange")
-                ))
-
-                fig.add_trace(go.Scatter(
-                    x=future_dates,
-                    y=future_pred,
-                    name="Future Forecast",
-                    line=dict(color="green", dash="dash")
-                ))
-
-                st.plotly_chart(fig, use_container_width=True)
-
-        elif model_choice == "Prophet":
-            st.subheader("Prophet Forecast")
-
-            if not PROPHET_AVAILABLE:
-                st.error("Prophet not installed.")
-            else:
-                prophet_df = monthly[["MonthYear", "Revenue"]].rename(
-                    columns={"MonthYear": "ds", "Revenue": "y"}
-                )
-
-                model = Prophet()
-                model.fit(prophet_df)
-
-                future = model.make_future_dataframe(periods=months_ahead, freq="MS")
-                forecast = model.predict(future)
-
-                fig = go.Figure()
-                fig.add_trace(go.Scatter(x=prophet_df["ds"], y=prophet_df["y"], name="Actual"))
-                fig.add_trace(go.Scatter(x=forecast["ds"], y=forecast["yhat"], name="Forecast"))
-
-                st.plotly_chart(fig, use_container_width=True)
-
-# ============================================================
-# PAGE 5 — CUSTOMER SEGMENTS
-# ============================================================
 elif page == "Customer Segments":
     st.title("Customer Segmentation (RFM Analysis)")
     st.markdown("---")
