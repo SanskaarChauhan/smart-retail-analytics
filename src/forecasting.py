@@ -24,7 +24,7 @@ warnings.filterwarnings("ignore")
 
 def load_clean_data():
     """Load the preprocessed dataset."""
-    df = pd.read_csv("data/processed/retail_clean.csv", parse_dates=["InvoiceDate"])
+    df = pd.read_csv("data/processed/retail_clean.csv.gz", parse_dates=["InvoiceDate"])
     print(f"Loaded clean data: {df.shape[0]} rows")
     return df
 
@@ -596,6 +596,147 @@ def save_all_models(models, results, feature_cols):
 # ============================================
 # MAIN PIPELINE
 # ============================================
+# ============================================
+# ROLLING BACKTEST
+# ============================================
+# Each test month is forecast using only the months before it, the same
+# way the forecast would be used in practice. Simple seasonal baselines are
+# included, because a model is only useful if it beats them.
+
+BACKTEST_MONTHS = 6
+MIN_MONTHS_FOR_BACKTEST = 12 + 3 + BACKTEST_MONTHS  # a year of history + growth window + test months
+
+
+def _seasonal_features(series):
+    """Features for the ML models: last month, same month last year, trend, month of year."""
+    f = pd.DataFrame({"y": series})
+    f["last_month"] = f["y"].shift(1)
+    f["last_year"] = f["y"].shift(12)
+    f["trend"] = np.arange(len(f))
+    f["month_sin"] = np.sin(2 * np.pi * f.index.month / 12)
+    f["month_cos"] = np.cos(2 * np.pi * f.index.month / 12)
+    return f
+
+
+def _forecast_one(method, hist, target):
+    """Forecast revenue for month `target` using only `hist` (earlier months)."""
+    last_year = hist[target - pd.DateOffset(years=1)]
+
+    if method == "Naive (same as last month)":
+        return hist.iloc[-1]
+    if method == "Same month last year":
+        return last_year
+    if method == "Same month last year x recent growth":
+        recent = hist.iloc[-3:]
+        year_before = sum(hist[m - pd.DateOffset(years=1)] for m in recent.index)
+        return last_year * recent.sum() / year_before
+    if method == "Prophet":
+        model = Prophet(yearly_seasonality=True, weekly_seasonality=False, daily_seasonality=False)
+        model.fit(pd.DataFrame({"ds": hist.index, "y": hist.values}))
+        return model.predict(pd.DataFrame({"ds": [target]}))["yhat"].iloc[0]
+    if method == "ARIMA (1,1,1)":
+        return ARIMA(hist.values, order=(1, 1, 1)).fit().forecast(1)[0]
+
+    # ML models trained on seasonal features
+    feats = _seasonal_features(pd.concat([hist, pd.Series([np.nan], index=[target])]))
+    cols = ["last_month", "last_year", "trend", "month_sin", "month_cos"]
+    train, row = feats.iloc[:-1].dropna(), feats.iloc[[-1]][cols]
+    if method == "Linear Regression":
+        model = LinearRegression()
+        cols_used = ["last_year", "trend"]
+        return model.fit(train[cols_used], train["y"]).predict(row[cols_used])[0]
+    if method == "Random Forest":
+        model = RandomForestRegressor(n_estimators=300, min_samples_leaf=2, random_state=42)
+    elif method == "XGBoost":
+        model = xgb.XGBRegressor(n_estimators=200, max_depth=2, learning_rate=0.1, random_state=42)
+    else:
+        raise ValueError(method)
+    return model.fit(train[cols], train["y"]).predict(row[cols])[0]
+
+
+BACKTEST_METHODS = [
+    "Naive (same as last month)",
+    "Same month last year",
+    "Same month last year x recent growth",
+    "Linear Regression",
+    "Random Forest",
+    "XGBoost",
+    "Prophet",
+    "ARIMA (1,1,1)",
+]
+
+
+def rolling_backtest(monthly, n_test=BACKTEST_MONTHS):
+    """One-month-ahead forecasts for the last `n_test` months.
+
+    Returns (results, predictions): error metrics per method, and every forecast.
+    """
+    series = monthly.set_index("MonthYear")["Revenue"].asfreq("MS")
+    if len(series) < MIN_MONTHS_FOR_BACKTEST:
+        raise ValueError(f"Backtest needs at least {MIN_MONTHS_FOR_BACKTEST} months, got {len(series)}")
+
+    targets = series.index[-n_test:]
+    preds = pd.DataFrame({"Actual": series[targets]})
+    for method in BACKTEST_METHODS:
+        values = []
+        for t in targets:
+            try:
+                values.append(_forecast_one(method, series[series.index < t], t))
+            except Exception as e:
+                print(f"   {method} failed for {t:%b %Y}: {e}")
+                values.append(np.nan)
+        preds[method] = values
+
+    rows = []
+    for method in BACKTEST_METHODS:
+        ok = preds[method].notna()
+        a, p = preds.loc[ok, "Actual"], preds.loc[ok, method]
+        rows.append({
+            "Method": method,
+            "MAPE": np.mean(np.abs((a - p) / a)) if ok.any() else np.nan,
+            "MAE": mean_absolute_error(a, p) if ok.any() else np.nan,
+            "R2": r2_score(a, p) if ok.sum() > 1 else np.nan,
+        })
+    results = pd.DataFrame(rows).sort_values("MAPE").reset_index(drop=True)
+    return results, preds
+
+
+def forecast_next_months(monthly, method, n_ahead=3):
+    """Forecast the next `n_ahead` months with `method`, feeding forecasts forward."""
+    series = monthly.set_index("MonthYear")["Revenue"].asfreq("MS")
+    out = []
+    for _ in range(n_ahead):
+        target = series.index[-1] + pd.DateOffset(months=1)
+        value = _forecast_one(method, series, target)
+        out.append({"Month": target, "Forecast": value})
+        series = pd.concat([series, pd.Series([value], index=[target])])
+    return pd.DataFrame(out)
+
+
+def save_backtest(results, preds, next_forecast):
+    """Save backtest outputs for the dashboard and draw the comparison chart."""
+    os.makedirs("models", exist_ok=True)
+    os.makedirs("reports/figures", exist_ok=True)
+    results.to_csv("models/backtest_results.csv", index=False)
+    preds.to_csv("models/backtest_predictions.csv")
+    next_forecast.to_csv("models/next_forecast.csv", index=False)
+
+    best = results["Method"].iloc[0]
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.plot(preds.index, preds["Actual"] / 1000, "o-", color="black", linewidth=2, label="Actual")
+    others = [m for m in ["Naive (same as last month)"] if m != best]
+    for method, style in zip([best] + others, ["s--", "^:"]):
+        ax.plot(preds.index, preds[method] / 1000, style, label=method)
+    ax.set_title("One-month-ahead forecasts vs actual revenue")
+    ax.set_ylabel("Revenue (£ thousands)")
+    ax.legend()
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig("reports/figures/backtest.png", dpi=120)
+    plt.close(fig)
+    print("Saved: models/backtest_results.csv, models/next_forecast.csv, reports/figures/backtest.png")
+
+
 def run_forecasting():
     """Run the full forecasting pipeline and save all models."""
     print("\n" + "="*70)
@@ -623,9 +764,16 @@ def run_forecasting():
     top_models = results_df.sort_values('r2', ascending=False)[['r2', 'rmse', 'mae']]
     print(top_models.round(4))
     
-    print("\nPipeline complete! 7 models trained & saved:")
-    print("   LinearRegression, Polynomial, Ridge, Lasso")
-    print("   RandomForest, XGBoost, Prophet, ARIMA")
+    # Rolling backtest against simple baselines
+    print("\n" + "="*70)
+    print(f" ROLLING BACKTEST (last {BACKTEST_MONTHS} months, one month ahead)")
+    print("="*70)
+    results, preds = rolling_backtest(monthly)
+    best = results["Method"].iloc[0]
+    next_forecast = forecast_next_months(monthly, best)
+    save_backtest(results, preds, next_forecast)
+    print(results.round(3).to_string(index=False))
+    print(f"\nBest method: {best}")
     
     return all_models, all_results
 

@@ -24,7 +24,7 @@ def ensure_dirs():
 # DATA LOADING
 
 def load_clean_data():
-    path = "data/processed/retail_clean.csv"
+    path = "data/processed/retail_clean.csv.gz"
 
     if not os.path.exists(path):
         raise FileNotFoundError(
@@ -53,7 +53,7 @@ def load_rfm():
 
 def check_required_files():
     required = {
-        "Clean dataset"   : "data/processed/retail_clean.csv",
+        "Clean dataset"   : "data/processed/retail_clean.csv.gz",
         "RFM segments"    : "data/processed/rfm_segments.csv",
         "Linear Reg model": "models/linear_regression.pkl",
         "Random Forest"   : "models/random_forest.pkl",
@@ -102,6 +102,11 @@ def get_monthly_revenue(df):
     df = df.copy()
 
     df["MonthYear"] = pd.to_datetime(df["InvoiceDate"]).dt.to_period("M")
+
+    # Leave out a final month that isn't over yet, so it doesn't look like a crash
+    last_day = pd.to_datetime(df["InvoiceDate"]).max()
+    if last_day.day < last_day.days_in_month:
+        df = df[df["MonthYear"] < last_day.to_period("M")]
 
     monthly = (df.groupby("MonthYear")["TotalPrice"]
                  .sum()

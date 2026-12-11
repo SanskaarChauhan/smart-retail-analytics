@@ -16,18 +16,45 @@ A retail analytics dashboard built with Python and Streamlit. It cleans transact
 
 ## Results
 
-**Customer segmentation** works well on this data: K-Means on RFM scores separates the 4,338 customers into four segments with a silhouette score of 0.62.
+### Revenue forecasting: a simple seasonal method wins
 
-**Revenue forecasting does not work yet, and the reason is the data.** The dataset covers one year of sales (12 complete months). The models are tested on the last 3 months (September to November), which is exactly when the holiday rush starts. With only 9 months to learn from, no model has seen a holiday season before, so every model has a negative R² and none is reliably better than simply predicting "same as last month".
+Each of the last 6 months (June to November) was forecast one month ahead, using only the months before it, the way a forecast is used in practice. Every model is compared against simple baselines, because a model is only useful if it beats them.
 
-An earlier version of this project reported R² = 0.79 for Prophet. That number was wrong: preprocessing gave every sale a random year between 2021 and 2025, which scrambled the monthly series. Dates are now shifted by the same number of years for every row, which keeps the real order of sales.
+| Method | Average error (MAPE) | Average miss |
+|---|---|---|
+| Same month last year | 4.2% | £34,347 |
+| Same month last year x recent growth | 6.6% | £59,445 |
+| Linear Regression | 6.7% | £59,631 |
+| Naive (same as last month) | 11.8% | £106,705 |
+| ARIMA (1,1,1) | 13.3% | £126,791 |
+| XGBoost | 14.4% | £123,936 |
+| Random Forest | 19.2% | £185,582 |
+| Prophet | 92.3% | £690,382 |
 
-The next step is retraining on the two-year version of this dataset (Online Retail II, 2009 to 2011), so the models can learn from a full holiday season before being tested on one.
+"Same month last year" predicts monthly revenue within 4.2% on average, including the September to November holiday ramp-up. None of the machine learning models beat it. This business repeats its yearly pattern closely, and 24 months of history is too little for the models to learn anything beyond that. Prophet in particular is unstable with only two years of data.
+
+![One-month-ahead forecasts vs actual revenue](reports/figures/backtest.png)
+
+The dashboard's Demand Forecast page shows this comparison and uses the best method for the next 3 months.
+
+### Customer segmentation
+
+K-Means on RFM scores separates the 5,878 customers into four segments (silhouette score 0.59).
 
 <p>
   <img src="reports/figures/cluster_scatter.png" width="49%" />
   <img src="reports/figures/segment_distribution.png" width="49%" />
 </p>
+
+### Correction to earlier results
+
+An earlier version of this project reported R² = 0.79 for Prophet. That number was wrong: preprocessing gave every sale a random year between 2021 and 2025, which scrambled the monthly series. Dates are now shifted by the same number of years for every row, which keeps the real order of sales. The project also moved from the one-year Online Retail dataset to the two-year Online Retail II, so the models can see a full holiday season before being tested on one.
+
+## Data
+
+[Online Retail II](https://archive.ics.uci.edu/dataset/502/online+retail+ii): transactions from a UK-based online gift retailer, December 2009 to December 2011 (about 1 million rows). The two yearly sheets overlap for 1 to 9 December 2010; the 22,523 duplicated rows are removed. Dates are shifted forward 14 years so the dashboard shows recent dates.
+
+Chen, D. (2012). Online Retail II [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5CG6D. Licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Tech stack
 
@@ -43,14 +70,14 @@ smart-retail-analytics/
 │   ├── data_preprocessing.py   # cleaning + feature engineering
 │   ├── analysis.py             # EDA and charts
 │   ├── clustering.py           # RFM + K-Means
-│   ├── forecasting.py          # model training and comparison
+│   ├── forecasting.py          # model training + rolling backtest against baselines
 │   ├── train_models.py         # retraining after a new upload
 │   ├── auth.py                 # login, roles, approvals (SQLite + bcrypt)
 │   └── utils.py
 ├── data/
-│   ├── raw/                    # source Excel file
+│   ├── raw/                    # source sales data (compressed CSV)
 │   ├── processed/              # cleaned data + RFM segments
-│   └── sample/                 # small sample file for testing uploads
+│   └── sample/                 # 5,701-row sample (25 months) for testing uploads
 ├── models/                     # trained models (.pkl)
 ├── reports/figures/            # generated charts
 ├── main.py                     # runs the full pipeline

@@ -19,10 +19,17 @@ def update_dates(df):
         df["InvoiceDate"] = df["InvoiceDate"] + pd.DateOffset(years=years)
     return df
 
+# Online Retail II (UCI) uses slightly different column names
+COLUMN_ALIASES = {"Invoice": "InvoiceNo", "Price": "UnitPrice", "Customer ID": "CustomerID"}
+
 def load_data(filepath):
-    """Load the raw Excel dataset."""
+    """Load the raw sales data (CSV, compressed CSV or Excel)."""
     print("Loading dataset...")
-    df = pd.read_excel(filepath, engine='openpyxl')
+    if filepath.endswith((".xlsx", ".xls")):
+        df = pd.read_excel(filepath, engine="openpyxl")
+    else:
+        df = pd.read_csv(filepath, dtype={"InvoiceNo": str, "StockCode": str})
+    df = df.rename(columns=COLUMN_ALIASES)
     print(f"Dataset loaded: {df.shape[0]} rows, {df.shape[1]} columns")
     return df
 
@@ -79,8 +86,8 @@ def save_processed_data(df, output_path):
 
 def preprocess():
     """Main preprocessing pipeline."""
-    raw_path       = "data/raw/retail_sales.xlsx"
-    processed_path = "data/processed/retail_clean.csv"
+    raw_path       = "data/raw/retail_sales.csv.gz"
+    processed_path = "data/processed/retail_clean.csv.gz"
 
     df = load_data(raw_path)
     df = clean_data(df)

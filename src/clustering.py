@@ -14,7 +14,7 @@ from sklearn.metrics import silhouette_score
 
 
 def load_clean_data():
-    df = pd.read_csv("data/processed/retail_clean.csv", parse_dates=["InvoiceDate"])
+    df = pd.read_csv("data/processed/retail_clean.csv.gz", parse_dates=["InvoiceDate"])
     print(f"Loaded clean data: {df.shape[0]} rows")
     return df
 

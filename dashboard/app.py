@@ -27,11 +27,12 @@ from src.auth import (
     init_files, load_users, load_pending,
     approve_user, reject_user, get_pending_requests, delete_user
 )
-from src.data_preprocessing import preprocess
+from src.data_preprocessing import preprocess, COLUMN_ALIASES
 from src.clustering import run_clustering
-from src.forecasting import run_forecasting
+from src.forecasting import run_forecasting, MIN_MONTHS_FOR_BACKTEST
 
 from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from statsmodels.tsa.arima.model import ARIMA
 
@@ -48,7 +49,7 @@ REQUIRED_COLUMNS = [
 ]
 
 MIN_USABLE_ROWS = 100
-MIN_MONTHS_FOR_FORECAST = 12
+MIN_MONTHS_FOR_FORECAST = MIN_MONTHS_FOR_BACKTEST
 
 def validate_data(df):
     """Check an uploaded sales file before it replaces the current data.
@@ -559,6 +560,49 @@ elif page == "Demand Forecast":
     elif len(monthly) < 6:
         st.warning("Not enough data for forecasting (need at least 6 months).")
     else:
+        base = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        bt_file = os.path.join(base, "models/backtest_results.csv")
+        if os.path.exists(bt_file):
+            bt = pd.read_csv(bt_file)
+            preds = pd.read_csv(os.path.join(base, "models/backtest_predictions.csv"),
+                                index_col=0, parse_dates=True)
+            nxt = pd.read_csv(os.path.join(base, "models/next_forecast.csv"), parse_dates=["Month"])
+            best = bt["Method"].iloc[0]
+            naive_err = bt.set_index("Method")["MAPE"].get("Naive (same as last month)")
+
+            st.subheader("Which forecast can you trust?")
+            st.caption(f"Each of the last {len(preds)} months was forecast using only the months before it, "
+                       "then compared with what actually happened.")
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Most accurate method", best)
+            c2.metric("Its average error", f"{bt['MAPE'].iloc[0]:.1%}")
+            if naive_err is not None:
+                c3.metric("'Same as last month' error", f"{naive_err:.1%}")
+
+            table = pd.DataFrame({
+                "Method": bt["Method"],
+                "Average error": bt["MAPE"].map("{:.1%}".format),
+                "Average miss (£)": bt["MAE"].map("{:,.0f}".format),
+                "R²": bt["R2"].round(2),
+            })
+            st.dataframe(table, hide_index=True, use_container_width=True)
+
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=preds.index, y=preds["Actual"], mode="lines+markers",
+                                     name="Actual", line=dict(color="royalblue", width=3)))
+            fig.add_trace(go.Scatter(x=preds.index, y=preds[best], mode="lines+markers",
+                                     name=best, line=dict(color="orange", dash="dash")))
+            fig.add_trace(go.Scatter(x=nxt["Month"], y=nxt["Forecast"], mode="lines+markers",
+                                     name="Next months (forecast)", line=dict(color="green", dash="dot")))
+            fig.update_traces(hovertemplate="%{x|%b %Y}: £%{y:,.0f}")
+            fig.update_layout(height=400, template="plotly_white", yaxis_title="Revenue (£)")
+            st.plotly_chart(fig, use_container_width=True)
+            st.info("With two years of monthly data, the complex models don't beat the simple seasonal "
+                    "method: this business repeats its yearly pattern closely, and there are too few "
+                    "months for the models to learn more than that.")
+            st.markdown("---")
+            st.subheader("Explore individual models")
+
         available_models = ["Linear Regression", "Random Forest", "ARIMA"]
 
         if XGB_AVAILABLE:
@@ -610,30 +654,34 @@ elif page == "Demand Forecast":
         elif model_choice == "Random Forest":
             st.subheader("Random Forest — Actual vs Predicted")
 
-            if "rf" in models:
-                monthly_rf = monthly.copy()
+            monthly_rf = monthly.copy()
 
-                monthly_rf["Month"] = monthly_rf["MonthYear"].dt.month
-                monthly_rf["Quarter"] = monthly_rf["MonthYear"].dt.quarter
-                monthly_rf["RevLag1"] = monthly_rf["Revenue"].shift(1)
-                monthly_rf["RevLag2"] = monthly_rf["Revenue"].shift(2)
-                monthly_rf["RollingMean"] = monthly_rf["Revenue"].rolling(3).mean()
+            monthly_rf["Month"] = monthly_rf["MonthYear"].dt.month
+            monthly_rf["Quarter"] = monthly_rf["MonthYear"].dt.quarter
+            monthly_rf["RevLag1"] = monthly_rf["Revenue"].shift(1)
+            monthly_rf["RevLag2"] = monthly_rf["Revenue"].shift(2)
+            monthly_rf["RollingMean"] = monthly_rf["Revenue"].rolling(3).mean()
 
-                monthly_rf = monthly_rf.dropna().reset_index(drop=True)
+            monthly_rf = monthly_rf.dropna().reset_index(drop=True)
 
-                features = ["MonthIndex", "Month", "Quarter", "RevLag1", "RevLag2", "RollingMean"]
+            features = ["MonthIndex", "Month", "Quarter", "RevLag1", "RevLag2", "RollingMean"]
 
-                y_pred = models["rf"].predict(monthly_rf[features])
+            # Fit on the features built here (the saved pipeline model uses a different feature set)
+            rf_model = RandomForestRegressor(n_estimators=300, min_samples_leaf=2, random_state=42)
+            rf_model.fit(monthly_rf[features], monthly_rf["Revenue"])
+            y_pred = rf_model.predict(monthly_rf[features])
+            st.caption("In-sample fit: shows how closely the model can trace past revenue, not forecast accuracy. "
+                       "See the comparison table above for honest one-month-ahead errors.")
 
-                fig = go.Figure()
-                fig.add_trace(go.Scatter(
-                    x=monthly_rf["MonthYear"], y=monthly_rf["Revenue"], name="Actual"
-                ))
-                fig.add_trace(go.Scatter(
-                    x=monthly_rf["MonthYear"], y=y_pred, name="Predicted"
-                ))
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=monthly_rf["MonthYear"], y=monthly_rf["Revenue"], name="Actual"
+            ))
+            fig.add_trace(go.Scatter(
+                x=monthly_rf["MonthYear"], y=y_pred, name="Predicted"
+            ))
 
-                st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True)
 
         elif model_choice == "ARIMA":
             st.subheader("ARIMA Forecast")
@@ -824,6 +872,8 @@ elif page == "Upload Data":
                 df_new = pd.read_csv(file)
             else:
                 df_new = pd.read_excel(file)
+            # Online Retail II files use slightly different column names
+            df_new = df_new.rename(columns=COLUMN_ALIASES)
 
             st.success(f"File read successfully — {df_new.shape[0]:,} rows, {df_new.shape[1]} columns")
             st.dataframe(df_new.head(5), use_container_width=True)
@@ -838,8 +888,8 @@ elif page == "Upload Data":
                 st.stop()
 
             os.makedirs("data/raw", exist_ok=True)
-            df_new.to_excel("data/raw/retail_sales.xlsx", index=False)
-            st.success("Validation passed. Saved to `data/raw/retail_sales.xlsx`")
+            df_new.to_csv("data/raw/retail_sales.csv.gz", index=False)
+            st.success("Validation passed. Saved to `data/raw/retail_sales.csv.gz`")
 
             st.markdown("---")
             st.subheader("Run Pipeline")

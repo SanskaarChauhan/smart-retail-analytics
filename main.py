@@ -3,7 +3,7 @@ Run the full offline pipeline:
 
     python main.py
 
-1. Clean the raw Excel data      -> data/processed/retail_clean.csv
+1. Clean the raw Excel data      -> data/processed/retail_clean.csv.gz
 2. Exploratory analysis + charts  -> reports/figures/
 3. RFM + K-Means segmentation     -> data/processed/rfm_segments.csv, models/
 4. Train forecasting models       -> models/
