@@ -29,6 +29,7 @@ from src.auth import (
 )
 from src.data_preprocessing import preprocess
 from src.clustering import run_clustering
+from src.forecasting import run_forecasting
 
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
@@ -46,13 +47,59 @@ REQUIRED_COLUMNS = [
     "Country"
 ]
 
+MIN_USABLE_ROWS = 100
+MIN_MONTHS_FOR_FORECAST = 12
+
 def validate_data(df):
+    """Check an uploaded sales file before it replaces the current data.
+
+    Returns (ok, errors, warnings). Errors block the upload; warnings don't.
+    """
+    errors, warnings_ = [], []
+
+    if df is None or df.empty:
+        return False, ["The file has no rows."], warnings_
+
     missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
-    
     if missing:
-        return False, f"Missing columns: {missing}"
-    
-    return True, "Valid dataset"
+        return False, [f"Missing columns: {', '.join(missing)}"], warnings_
+
+    qty   = pd.to_numeric(df["Quantity"], errors="coerce")
+    price = pd.to_numeric(df["UnitPrice"], errors="coerce")
+    dates = pd.to_datetime(df["InvoiceDate"], errors="coerce")
+
+    for name, series in [("Quantity", qty), ("UnitPrice", price), ("InvoiceDate", dates)]:
+        bad = series.isna().mean()
+        if bad > 0.05:
+            errors.append(f"{name}: {bad:.0%} of values can't be read as {'dates' if name == 'InvoiceDate' else 'numbers'}.")
+
+    if df["CustomerID"].isna().all():
+        errors.append("CustomerID is empty in every row.")
+
+    if errors:
+        return False, errors, warnings_
+
+    usable = (
+        df["CustomerID"].notna()
+        & ~df["InvoiceNo"].astype(str).str.startswith("C")
+        & (qty > 0) & (price > 0) & dates.notna()
+    )
+    n_usable = int(usable.sum())
+    if n_usable < MIN_USABLE_ROWS:
+        return False, [f"Only {n_usable} usable rows after removing cancellations, "
+                       f"missing customers and zero/negative values (need {MIN_USABLE_ROWS})."], warnings_
+
+    dropped = len(df) - n_usable
+    if dropped:
+        warnings_.append(f"{dropped:,} of {len(df):,} rows will be dropped during cleaning "
+                         "(cancellations, missing CustomerID, zero/negative quantity or price).")
+
+    n_months = dates[usable].dt.to_period("M").nunique()
+    if n_months < MIN_MONTHS_FOR_FORECAST:
+        warnings_.append(f"The data covers {n_months} months. Forecast retraining needs at least "
+                         f"{MIN_MONTHS_FOR_FORECAST}, so only preprocessing and clustering will work.")
+
+    return True, errors, warnings_
 
 # ── Try importing optional advanced models ────────────────────────
 try:
@@ -277,6 +324,31 @@ if st.sidebar.button("Logout", use_container_width=True):
     for key in list(st.session_state.keys()):
         del st.session_state[key]
     st.rerun()
+
+# ============================================================
+# PIPELINE ACTIONS
+# ============================================================
+def retrain_forecasts():
+    """Retrain every forecasting model on the current processed data."""
+    try:
+        n_months = load_clean_data()["MonthYear"].nunique()
+    except Exception:
+        st.error("No processed data found. Run preprocessing first.")
+        return
+    if n_months < MIN_MONTHS_FOR_FORECAST:
+        st.error(f"The processed data covers {n_months} months. Forecast retraining needs at least "
+                 f"{MIN_MONTHS_FOR_FORECAST}, so the current models were kept.")
+        return
+    try:
+        with st.spinner("Retraining forecasting models (this can take a minute)..."):
+            run_forecasting()
+    except Exception as e:
+        st.error(f"Retraining failed: {e}. Forecasting needs at least "
+                 f"{MIN_MONTHS_FOR_FORECAST} months of processed data.")
+        return
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    st.success("Forecasting models retrained.")
 
 # ============================================================
 # ADMIN GUARD
@@ -756,25 +828,38 @@ elif page == "Upload Data":
             st.success(f"File read successfully — {df_new.shape[0]:,} rows, {df_new.shape[1]} columns")
             st.dataframe(df_new.head(5), use_container_width=True)
 
+            ok, errors, warns = validate_data(df_new)
+            for msg in warns:
+                st.warning(msg)
+            if not ok:
+                for msg in errors:
+                    st.error(msg)
+                st.info(f"Expected columns: {', '.join(REQUIRED_COLUMNS)}. Your current data was not changed.")
+                st.stop()
+
             os.makedirs("data/raw", exist_ok=True)
             df_new.to_excel("data/raw/retail_sales.xlsx", index=False)
-            st.success("Saved to `data/raw/retail_sales.xlsx`")
+            st.success("Validation passed. Saved to `data/raw/retail_sales.xlsx`")
 
             st.markdown("---")
             st.subheader("Run Pipeline")
-            col1, col2 = st.columns(2)
+            st.caption("Run these in order: preprocessing, then clustering, then forecast retraining.")
+            col1, col2, col3 = st.columns(3)
             with col1:
-                if st.button("Run Preprocessing", type="primary"):
+                if st.button("1. Run Preprocessing", type="primary", use_container_width=True):
                     with st.spinner("Running preprocessing..."):
                         preprocess()
                     st.success("Preprocessing complete!")
                     st.cache_data.clear()
             with col2:
-                if st.button("Run Clustering", type="secondary"):
+                if st.button("2. Run Clustering", use_container_width=True):
                     with st.spinner("Running clustering..."):
                         run_clustering()
                     st.success("Clustering complete!")
                     st.cache_data.clear()
+            with col3:
+                if st.button("3. Retrain Forecasts", use_container_width=True):
+                    retrain_forecasts()
 
         except Exception as e:
             st.error(f"Upload failed: {e}")
@@ -804,8 +889,11 @@ elif page == "Admin Panel":
             st.success("Done!")
             st.cache_data.clear()
     with col3:
-        if st.button("Check File Status", use_container_width=True):
-            check_required_files()
+        if st.button("Retrain Forecasts", use_container_width=True):
+            retrain_forecasts()
+
+    if st.button("Check File Status"):
+        check_required_files()
 
     st.markdown("---")
 
