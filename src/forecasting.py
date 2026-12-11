@@ -32,6 +32,11 @@ def prepare_monthly_data(df):
     """Prepare monthly aggregated data for forecasting."""
     print("\nPreparing monthly data...")
     df["MonthYear"] = pd.to_datetime(df["InvoiceDate"]).dt.to_period("M")
+    # Drop the last month if the data stops before it ends (a partial month
+    # looks like a revenue crash and distorts both training and testing).
+    last_day = pd.to_datetime(df["InvoiceDate"]).max()
+    if last_day.day < last_day.days_in_month:
+        df = df[df["MonthYear"] < last_day.to_period("M")]
     monthly = df.groupby("MonthYear")["TotalPrice"].sum().reset_index()
     monthly.columns = ["MonthYear", "Revenue"]
     monthly["MonthYear"] = monthly["MonthYear"].dt.to_timestamp()

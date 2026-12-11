@@ -1,15 +1,22 @@
 # src/data_preprocessing.py
 
 import pandas as pd
-import numpy as np
 import os
 
+# The source dataset covers Dec 2010 - Dec 2011. Dates are moved forward by
+# whole years so the dashboard shows recent dates. Every row gets the same
+# shift, so the order of sales and the seasonal pattern stay intact.
+TARGET_LAST_YEAR = 2025
+
 def update_dates(df):
-    print("\nUpdating dates to modern years (2021–2025)...")
-    np.random.seed(42)  # add this line ← makes results reproducible
-    df['InvoiceDate'] = df['InvoiceDate'].apply(
-        lambda x: x.replace(year=np.random.choice([2021, 2022, 2023, 2024, 2025]))
-    )
+    """Shift all dates by the same number of years so the data ends in TARGET_LAST_YEAR.
+
+    Data that already ends in or after TARGET_LAST_YEAR is left unchanged.
+    """
+    years = TARGET_LAST_YEAR - df["InvoiceDate"].max().year
+    if years > 0:
+        print(f"\nShifting all dates forward by {years} years...")
+        df["InvoiceDate"] = df["InvoiceDate"] + pd.DateOffset(years=years)
     return df
 
 def load_data(filepath):

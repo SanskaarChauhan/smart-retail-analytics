@@ -8,27 +8,25 @@ A retail analytics dashboard built with Python and Streamlit. It cleans transact
 
 ## Features
 
-- **Revenue forecasting**: Linear / Ridge / Lasso, Random Forest, Gradient Boosting, XGBoost, Prophet and ARIMA, compared on R², RMSE and MAE
+- **Revenue forecasting**: Linear / Ridge / Lasso, Random Forest, Gradient Boosting, XGBoost, Prophet and ARIMA, compared against a naive baseline
 - **Customer segmentation**: RFM (Recency, Frequency, Monetary) scoring clustered with K-Means
 - **Sales analysis**: monthly trend, top products, revenue by country, order patterns by weekday, month-over-month growth
 - **Role-based access**: admin and employee roles, admin approval for new accounts, bcrypt password hashing, login rate limiting
-- **Data upload**: upload a new dataset from the dashboard; it is validated, then the models are retrained
+- **Data upload**: upload a new dataset from the dashboard; it is checked for missing columns, unreadable values and too few usable rows before it replaces the current data, then preprocessing, clustering and forecast retraining run from buttons
 
 ## Results
 
-Model comparison on monthly revenue (hold-out set):
+**Customer segmentation** works well on this data: K-Means on RFM scores separates the 4,338 customers into four segments with a silhouette score of 0.62.
 
-| Model | R² |
-|---|---|
-| Prophet | 0.79 |
-| Random Forest | 0.72 |
-| Gradient Boosting | 0.60 |
+**Revenue forecasting does not work yet, and the reason is the data.** The dataset covers one year of sales (12 complete months). The models are tested on the last 3 months (September to November), which is exactly when the holiday rush starts. With only 9 months to learn from, no model has seen a holiday season before, so every model has a negative R² and none is reliably better than simply predicting "same as last month".
 
-Prophet and Random Forest handled the seasonality best. Linear models and ARIMA underfit on the short monthly series.
+An earlier version of this project reported R² = 0.79 for Prophet. That number was wrong: preprocessing gave every sale a random year between 2021 and 2025, which scrambled the monthly series. Dates are now shifted by the same number of years for every row, which keeps the real order of sales.
+
+The next step is retraining on the two-year version of this dataset (Online Retail II, 2009 to 2011), so the models can learn from a full holiday season before being tested on one.
 
 <p>
-  <img src="reports/figures/rf_forecast.png" width="49%" />
   <img src="reports/figures/cluster_scatter.png" width="49%" />
+  <img src="reports/figures/segment_distribution.png" width="49%" />
 </p>
 
 ## Tech stack
